@@ -43,6 +43,10 @@ export function PlayerProvider({ children }) {
   // never call the playAt closure from that first render directly — it
   // would freeze settings.reciter/translation at their mount-time values.
   const playAtRef = useRef(null)
+  // Bumped on every playAt call so a slow-to-resolve call (common on mobile,
+  // where getSurah/getAyahAudio can lag) can detect it's been superseded by a
+  // newer tap and bail out instead of overwriting the newer ayah's audio/state.
+  const playRequestIdRef = useRef(0)
 
   useEffect(() => {
     const audio = new Audio()
@@ -80,6 +84,10 @@ export function PlayerProvider({ children }) {
       const { loopAyah, surah, index, continuousPlay } = latestRef.current
       if (loopAyah) {
         endTriggeredRef.current = false
+        // Pause before seeking back to the ayah start — some mobile browsers
+        // keep emitting a trailing sliver of audio from the old position
+        // while a seek is still settling, which is heard as a stutter/repeat.
+        audio.pause()
         seekTo(audio, ayahBoundsRef.current.startMs)
         audio.play()
         return
@@ -102,6 +110,8 @@ export function PlayerProvider({ children }) {
   // not surah/index/settings), so components that receive `play` as a prop don't
   // re-render on every tick — critical for AyahCard, which React.memo relies on.
   const playAt = useCallback(async function playAt(surahNumber, idx) {
+    const requestId = ++playRequestIdRef.current
+    const isStale = () => playRequestIdRef.current !== requestId
     setError(null)
     setLoopAyah(false)
     setIsLoading(true)
@@ -109,20 +119,29 @@ export function PlayerProvider({ children }) {
       let s = surah
       if (!s || s.number !== surahNumber) {
         s = await getSurah(surahNumber, { translation: settings.translation })
+        if (isStale()) return
         setSurah(s)
       }
       const ayah = s.ayahs[idx]
       if (!ayah) return
       const audioData = await getAyahAudio(settings.reciter, surahNumber, ayah.numberInSurah)
+      if (isStale()) return
       setIndex(idx)
       setActiveWordPosition(null)
       segmentsRef.current = audioData.segments
       ayahBoundsRef.current = { startMs: audioData.startMs ?? 0, endMs: audioData.endMs ?? null }
       endTriggeredRef.current = false
       const audio = audioRef.current
+      // Pause before swapping src/seeking — otherwise the still-playing old
+      // ayah's buffered audio can bleed through for a moment on mobile
+      // browsers until the new source/seek actually takes effect, which is
+      // heard as the previous ayah stuttering/repeating after the card has
+      // already switched.
+      audio.pause()
       if (audio.src !== audioData.url) audio.src = audioData.url
       seekTo(audio, audioData.startMs ?? 0)
       await audio.play()
+      if (isStale()) return
       setIsPlaying(true)
       recordLastRead({
         surahNumber: s.number,
@@ -131,10 +150,11 @@ export function PlayerProvider({ children }) {
         totalAyahs: s.numberOfAyahs,
       })
     } catch (e) {
+      if (isStale()) return
       setError('Could not play audio. Check your connection and try again.')
       setIsPlaying(false)
     } finally {
-      setIsLoading(false)
+      if (!isStale()) setIsLoading(false)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [surah, settings.reciter, settings.translation, recordLastRead])
