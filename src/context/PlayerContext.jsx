@@ -141,14 +141,19 @@ export function PlayerProvider({ children }) {
       ayahBoundsRef.current = { startMs: audioData.startMs ?? 0, endMs: audioData.endMs ?? null }
       endTriggeredRef.current = false
       const audio = audioRef.current
-      // Pause before swapping src/seeking — otherwise the still-playing old
-      // ayah's buffered audio can bleed through for a moment on mobile
-      // browsers until the new source/seek actually takes effect, which is
-      // heard as the previous ayah stuttering/repeating after the card has
-      // already switched.
-      audio.pause()
       const freshSrc = audio.src !== audioData.url
-      if (freshSrc) audio.src = audioData.url
+      if (!freshSrc) {
+        // Only pause for a same-source seek (advancing within a shared
+        // whole-surah-file reciter, or loop-replay) — a seek alone doesn't
+        // always silence the old position instantly on mobile. Assigning a
+        // *new* `src` already stops output immediately per spec, and an
+        // extra pause()-then-play() on the same element right before that
+        // is what was causing some mobile browsers to replay the first
+        // already-decoded word twice.
+        audio.pause()
+      } else {
+        audio.src = audioData.url
+      }
       seekTo(audio, audioData.startMs ?? 0, freshSrc)
       await audio.play()
       if (isStale()) return
