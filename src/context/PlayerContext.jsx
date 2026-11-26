@@ -9,7 +9,16 @@ const PlayerContext = createContext(null)
 // Seeks to `ms` once the audio element's duration is known. Some reciters
 // share one audio file across a whole surah, so playing a single ayah means
 // seeking into it rather than loading a fresh clip.
-function seekTo(audio, ms) {
+//
+// `freshSrc` marks that `audio.src` was just assigned, so playback is
+// already starting at 0 on its own. In that case a seek-to-0 is not just
+// redundant — on mobile it lands (via the 'loadedmetadata' listener below)
+// a moment *after* the decoder has already started producing sound, and
+// that extra seek mid-start is what was causing the first word of each
+// ayah to audibly restart/double. Desktop's faster loadedmetadata timing
+// hid this because the seek landed before any sound had played.
+function seekTo(audio, ms, freshSrc = false) {
+  if (freshSrc && !ms) return
   const seconds = ms / 1000
   if (!Number.isNaN(audio.duration)) {
     audio.currentTime = seconds
@@ -138,8 +147,9 @@ export function PlayerProvider({ children }) {
       // heard as the previous ayah stuttering/repeating after the card has
       // already switched.
       audio.pause()
-      if (audio.src !== audioData.url) audio.src = audioData.url
-      seekTo(audio, audioData.startMs ?? 0)
+      const freshSrc = audio.src !== audioData.url
+      if (freshSrc) audio.src = audioData.url
+      seekTo(audio, audioData.startMs ?? 0, freshSrc)
       await audio.play()
       if (isStale()) return
       setIsPlaying(true)
@@ -211,8 +221,9 @@ export function PlayerProvider({ children }) {
         setActiveWordPosition(null)
         const audio = audioRef.current
         if (audio) {
-          if (audio.src !== audioData.url) audio.src = audioData.url
-          seekTo(audio, audioData.startMs ?? 0)
+          const freshSrc = audio.src !== audioData.url
+          if (freshSrc) audio.src = audioData.url
+          seekTo(audio, audioData.startMs ?? 0, freshSrc)
           if (wasPlaying) audio.play()
         }
       } catch (e) {
